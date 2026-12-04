@@ -13,6 +13,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,600;1,400&family=Outfit:wght@300;400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
 <style>
   :root {
     --bg: #080e1a;
@@ -123,6 +124,17 @@
     border-color: rgba(245,166,35,.5);
     color: var(--gold);
   }
+  .cam-card { margin: 0 16px 12px; padding: 10px 10px 12px; border-radius: 18px; background: var(--surface); border: 1px solid var(--border); }
+  .cam-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 2px 6px 8px; }
+  .cam-name { font-size: 13px; font-weight: 600; color: var(--text); }
+  .cam-place { font-size: 10px; color: var(--muted); letter-spacing: .5px; }
+  .cam-screen { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #05080f; border-radius: 12px; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+  .cam-video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+  .cam-play { background: rgba(245,166,35,.15); border: 1px solid rgba(245,166,35,.4); color: var(--gold); border-radius: 14px; padding: 12px 20px; font-size: 20px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .cam-play span { font-size: 11px; font-weight: 600; }
+  .cam-msg { text-align: center; color: var(--muted); font-size: 12px; padding: 12px; line-height: 1.5; }
+  .cam-retry { margin-top: 8px; padding: 6px 14px; border-radius: 8px; border: none; background: var(--gold); color: #000; cursor: pointer; font-size: 11px; }
+  .cam-note { font-size: 10px; color: var(--muted); text-align: center; padding: 0 24px 6px; opacity: .8; }
   .summary-card {
     margin: 0 16px 14px; padding: 14px 16px; border-radius: 18px;
     background: var(--surface); border: 1px solid var(--border);
@@ -1283,7 +1295,7 @@
       <span class="tab-icon">✈️</span><span class="tab-label">METAR/TAF</span>
     </div>
     <div class="tab" data-name="pollini" onclick="switchTab('pollini',this)">
-      <span class="tab-icon">🌿</span><span class="tab-label">Pollini</span>
+      <span class="tab-icon">📹</span><span class="tab-label">Webcam e Pollini</span>
     </div>
     <div class="tab" data-name="terremoti" onclick="switchTab('terremoti',this)">
       <span class="tab-icon">🌍</span><span class="tab-label">Sismi & Kp</span>
@@ -1379,6 +1391,7 @@ function switchTab(name, el) {
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
   const panel = document.getElementById('panel-'+name);
   if (panel) panel.classList.add('active');
+  if (name !== 'pollini') stopAllWebcams();
   if (name === 'radar') initRadar();
   if (name === 'terremoti') initQuakes();
   if (name === 'gfs') initGFS();
@@ -2283,6 +2296,83 @@ function getIcon(code, timeIso, sunriseIso, sunsetIso) {
   return getWMO(code).icon;
 }
 
+// ── Webcam (stream HLS, avvio manuale per non consumare dati) ──
+const WEBCAMS = [
+  { name:'Piazzale Valle',  place:'Gambarie',        url:'https://restreamer.auranex.cloud/memfs/47c8af59-9873-440d-9053-3a8007bd54a4_output_0.m3u8?session=YwuPBabq5Dw4ti6Vo2uufQ' },
+  { name:'Piazzale Monte',  place:'Gambarie',        url:'https://restreamer.auranex.cloud/memfs/26596e2a-fed3-44e4-8ba1-60e5e6fe971c_output_0.m3u8?session=HvZWZNKJqHikr6ap4wE22V' },
+  { name:'Pista',           place:'Miramonti',       url:'https://restreamer.auranex.cloud/memfs/4cdee32c-e3c1-41b3-9396-b96e3caaa8b4_output_0.m3u8?session=3RqDdt54BGZKQ5W8qh7eo7' },
+  { name:'Miramonti',       place:'Miramonti',       url:'https://restreamer.auranex.cloud/memfs/80494538-e6fd-49d8-b09d-7ae264f787ac_output_0.m3u8?session=eoCgbTPibwVR8pZH4gwipw' },
+  { name:'Piazza del Palazzo', place:'San Pietroburgo', url:'https://streamer.camera.rt.ru/public/variant.m3u8?sid=ac4ad2e3-8615-4d5b-90dc-3f6a57d9a589' },
+];
+const webcamPlayers = {};
+
+function webcamPlaceholder(i) {
+  return `<button class="cam-play" onclick="playWebcam(${i})">▶<span>Avvia diretta</span></button>`;
+}
+function buildWebcamHTML() {
+  return `<div class="section-title">Webcam in diretta</div>` +
+    WEBCAMS.map((c, i) => `
+    <div class="cam-card">
+      <div class="cam-head"><span class="cam-name">${c.name}</span><span class="cam-place">${c.place}</span></div>
+      <div class="cam-screen" id="cam-screen-${i}">${webcamPlaceholder(i)}</div>
+    </div>`).join('') +
+    `<div class="cam-note">Un solo stream alla volta. Se una webcam non parte, il link della sorgente potrebbe essere scaduto.</div>`;
+}
+function stopWebcam(i) {
+  const p = webcamPlayers[i];
+  if (!p) return;
+  clearTimeout(p.timer);
+  try { if (p.hls) p.hls.destroy(); } catch(e) {}
+  try { p.video.pause(); p.video.removeAttribute('src'); p.video.load(); } catch(e) {}
+  delete webcamPlayers[i];
+  const scr = document.getElementById('cam-screen-' + i);
+  if (scr) scr.innerHTML = webcamPlaceholder(i);
+}
+function stopAllWebcams() { Object.keys(webcamPlayers).forEach(i => stopWebcam(+i)); }
+function webcamFail(i) {
+  stopWebcam(i);
+  const scr = document.getElementById('cam-screen-' + i);
+  if (scr) scr.innerHTML = `<div class="cam-msg">⚠️ Stream non raggiungibile o scaduto<br><button class="cam-retry" onclick="playWebcam(${i})">↺ Riprova</button></div>`;
+}
+function playWebcam(i) {
+  stopAllWebcams();
+  const cam = WEBCAMS[i], scr = document.getElementById('cam-screen-' + i);
+  if (!cam || !scr) return;
+  const video = document.createElement('video');
+  video.className = 'cam-video';
+  video.controls = true; video.muted = true; video.autoplay = true;
+  video.playsInline = true; video.setAttribute('playsinline', '');
+  scr.innerHTML = '';
+  scr.appendChild(video);
+  const state = { video, hls: null, timer: null };
+  webcamPlayers[i] = state;
+  state.timer = setTimeout(() => webcamFail(i), 20000); // nessun frame entro 20 s
+  video.addEventListener('playing', () => clearTimeout(state.timer), { once: true });
+
+  const useNative = () => {
+    video.addEventListener('error', () => webcamFail(i), { once: true });
+    video.src = cam.url;
+    video.play().catch(() => {});
+  };
+  const nativeOk = video.canPlayType('application/vnd.apple.mpegurl');
+  if (window.Hls && Hls.isSupported()) {
+    const hls = new Hls();
+    state.hls = hls;
+    hls.loadSource(cam.url);
+    hls.attachMedia(video);
+    hls.on(Hls.Events.MANIFEST_PARSED, () => video.play().catch(() => {}));
+    hls.on(Hls.Events.ERROR, (ev, data) => {
+      if (!data.fatal) return;
+      if (nativeOk) { try { hls.destroy(); } catch(e) {} state.hls = null; useNative(); }
+      else webcamFail(i);
+    });
+  } else if (nativeOk) {
+    useNative();
+  } else {
+    webcamFail(i);
+  }
+}
+
 // Sintesi testuale automatica (regole sui dati del modello, nessun servizio esterno)
 function buildWeatherSummary(wd, start) {
   try {
@@ -2580,7 +2670,8 @@ function render(weatherData, marineData, pollenData) {
       </div>
     </div>
     <div id="panel-pollini" class="tab-panel ${activeTab==='pollini'?'active':''}">
-      <div style="height:14px"></div>${polliniHTML}
+      <div style="height:14px"></div>${buildWebcamHTML()}
+      <div class="section-title">Pollini</div>${polliniHTML}
       <div class="last-updated" style="margin-top:16px">Open-Meteo Air Quality API</div>
       <button class="refresh-btn" onclick="load()">⟳ &nbsp;Aggiorna</button>
     </div>
@@ -2605,6 +2696,8 @@ function render(weatherData, marineData, pollenData) {
 // pannello è quello aperto, reinizializzati: altrimenti il flag resta true e il placeholder
 // ("Inizializza METAR...") rimane per sempre.
 function resetRebuiltPanels() {
+  Object.keys(webcamPlayers).forEach(i => { const p = webcamPlayers[i]; clearTimeout(p.timer); try { if (p.hls) p.hls.destroy(); } catch(e) {} });
+  for (const k in webcamPlayers) delete webcamPlayers[k];
   // Modelli: ferma le animazioni e scarta le mappe i cui contenitori non esistono più
   clearInterval(gfsTimer); gfsPlaying = false;
   clearInterval(icon850Timer); icon850Playing = false;
